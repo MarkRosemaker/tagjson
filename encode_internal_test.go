@@ -3,7 +3,6 @@ package tagjson
 import (
 	"bytes"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"reflect"
 	"strings"
 	"testing"
@@ -55,11 +54,11 @@ func TestEncodeUnsupportedKind(t *testing.T) {
 // marshalAny encodes v through Marshaler{}.encodeValue directly — the same
 // path MarshalWriteJSON drives, minus the indentation and trailing-newline
 // handling — so these tests can assert against compact JSON literals.
-func marshalAny(v any, opts ...json.Options) ([]byte, error) {
+func marshalAny(v any) ([]byte, error) {
 	buf := &bytes.Buffer{}
 	enc := jsontext.NewEncoder(buf)
 
-	if err := NewMarshaler("mapstructure").encodeValue(enc, reflect.ValueOf(v), opts...); err != nil {
+	if err := NewMarshaler("mapstructure").encodeValue(enc, reflect.ValueOf(v)); err != nil {
 		return nil, err
 	}
 
@@ -72,10 +71,10 @@ func marshalAny(v any, opts ...json.Options) ([]byte, error) {
 // encodeValue directly, so the test does not need a config.Config to exercise
 // struct/map/slice/duration/squash mechanics in isolation) and fails the test
 // on error.
-func marshal(t *testing.T, v any, opts ...json.Options) string {
+func marshal(t *testing.T, v any) string {
 	t.Helper()
 
-	b, err := marshalAny(v, opts...)
+	b, err := marshalAny(v)
 	if err != nil {
 		t.Fatal(err)
 	}
