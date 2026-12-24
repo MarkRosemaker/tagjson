@@ -1,10 +1,12 @@
 package tagjson
 
 import (
+	"encoding"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +16,21 @@ import (
 // rather than by its underlying int64 kind, which every other integer type
 // shares; encoding/json/v2 has no default representation for it.
 var durationType = reflect.TypeFor[time.Duration]()
+
+// marshalerTypes are the interfaces of a type that says itself how it is written.
+var marshalerTypes = []reflect.Type{
+	reflect.TypeFor[json.MarshalerTo](),
+	reflect.TypeFor[json.Marshaler](),
+	reflect.TypeFor[encoding.TextAppender](),
+	reflect.TypeFor[encoding.TextMarshaler](),
+}
+
+// marshalsItself reports whether t says itself how it is written, as a [time.Time] does, whose fields say nothing.
+func marshalsItself(t reflect.Type) bool {
+	return slices.ContainsFunc(marshalerTypes, func(m reflect.Type) bool {
+		return t.Implements(m) || reflect.PointerTo(t).Implements(m)
+	})
+}
 
 // encodeValue writes v to enc.
 //
@@ -40,16 +57,23 @@ func (m Marshaler) encodeValue(enc *jsontext.Encoder, v reflect.Value, opts ...j
 		return enc.WriteToken(jsontext.String(time.Duration(v.Int()).String()))
 	}
 
+	if marshalsItself(v.Type()) {
+		return json.MarshalEncode(enc, v.Interface(), opts...)
+	}
+
 	switch v.Kind() {
 	case reflect.Struct:
 		return m.encodeStruct(enc, v, opts...)
 	case reflect.Map:
 		return m.encodeMap(enc, v, opts...)
 	case reflect.Slice, reflect.Array:
-		return m.encodeSlice(enc, v, opts...)
+		if v.Type().Elem().Kind() != reflect.Uint8 { // bytes are written as base64
+			return m.encodeSlice(enc, v, opts...)
+		}
 	default:
-		return json.MarshalEncode(enc, v.Interface(), opts...)
 	}
+
+	return json.MarshalEncode(enc, v.Interface(), opts...)
 }
 
 // encodeStruct writes v as a JSON object, one member per field that carries a
@@ -115,29 +139,33 @@ func (m Marshaler) writeStructFields(enc *jsontext.Encoder, v reflect.Value, opt
 
 // fieldTag reads field's m.tag tag, reporting whether the field is part of
 // the schema at all (ok), the key to write it under, and whether it is an embed.
-// A field with no such tag is treated the same as one
-// tagged "-": decoding would not have populated it from a decoded map
-// either, so it is not this package's to write back out.
+// A field with no such tag is treated the same as one tagged "-".
 func (m Marshaler) fieldTag(field reflect.StructField) (bool, string, bool) {
 	tag, present := field.Tag.Lookup(m.tag)
 	if !present || tag == "-" {
 		return false, "", false
 	}
 
-	key, opt, _ := strings.Cut(tag, ",")
-	switch opt {
-	case "squash", "inline", "embed":
-		return true, "", true
+	key, opts, _ := strings.Cut(tag, ",")
+	for opt := range strings.SplitSeq(opts, ",") {
+		switch opt {
+		case "squash", "inline", "embed", "remain":
+			return true, "", true
+		}
+	}
+
+	if key == "" { // only options, as ",omitempty"
+		key = field.Name
 	}
 
 	return true, key, false
 }
 
-// writeInlined inlines an embedded struct's fields into the object currently
-// being written. A nil embedded pointer contributes nothing, the same as any
-// other empty value would.
+// writeInlined inlines an embedded struct's fields, or a map's entries, into
+// the object currently being written. A nil embedded pointer contributes
+// nothing, the same as any other empty value would.
 func (m Marshaler) writeInlined(enc *jsontext.Encoder, v reflect.Value, opts ...json.Options) error {
-	for v.Kind() == reflect.Pointer {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		if v.IsNil() {
 			return nil
 		}
@@ -145,7 +173,14 @@ func (m Marshaler) writeInlined(enc *jsontext.Encoder, v reflect.Value, opts ...
 		v = v.Elem()
 	}
 
-	return m.writeStructFields(enc, v, opts...)
+	switch v.Kind() {
+	case reflect.Struct:
+		return m.writeStructFields(enc, v, opts...)
+	case reflect.Map:
+		return m.writeMapEntries(enc, v, opts...)
+	default:
+		return fmt.Errorf("cannot inline a %s: only a struct or a map has members", v.Type())
+	}
 }
 
 // encodeMap writes v as a JSON object, keyed by v's own map keys rather than
@@ -157,6 +192,16 @@ func (m Marshaler) encodeMap(enc *jsontext.Encoder, v reflect.Value, opts ...jso
 		return err
 	}
 
+	if err := m.writeMapEntries(enc, v, opts...); err != nil {
+		return err
+	}
+
+	return enc.WriteToken(jsontext.EndObject)
+}
+
+// writeMapEntries writes v's entries as object members, without the enclosing
+// braces, as an inlined map's belong to the enclosing object.
+func (m Marshaler) writeMapEntries(enc *jsontext.Encoder, v reflect.Value, opts ...json.Options) error {
 	keys := v.MapKeys()
 	sort.Slice(keys, func(i, j int) bool {
 		return fmt.Sprint(keys[i].Interface()) < fmt.Sprint(keys[j].Interface())
@@ -179,7 +224,7 @@ func (m Marshaler) encodeMap(enc *jsontext.Encoder, v reflect.Value, opts ...jso
 		}
 	}
 
-	return enc.WriteToken(jsontext.EndObject)
+	return nil
 }
 
 // encodeSlice writes v as a JSON array.
@@ -204,9 +249,18 @@ func (m Marshaler) encodeSlice(enc *jsontext.Encoder, v reflect.Value, opts ...j
 // writeStructFields (skipping fields with no usable tag) so the two never
 // disagree about what a struct actually contributes: a struct is empty
 // exactly when nothing about it would be written.
+//
+// A pointer to anything but a struct is empty only where it is nil: that is
+// how a type tells a false that was set from one that was not.
 func (m Marshaler) isEmpty(v reflect.Value) bool {
+	if v.Kind() != reflect.Pointer && v.Kind() != reflect.Interface && marshalsItself(v.Type()) {
+		return v.IsZero()
+	}
+
 	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface:
+	case reflect.Pointer:
+		return v.IsNil() || v.Type().Elem().Kind() == reflect.Struct && m.isEmpty(v.Elem())
+	case reflect.Interface:
 		return v.IsNil() || m.isEmpty(v.Elem())
 	case reflect.Map, reflect.Slice:
 		return v.Len() == 0
