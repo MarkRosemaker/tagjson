@@ -2,6 +2,7 @@ package tagjson_test
 
 import (
 	"encoding/json/jsontext"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -107,6 +108,86 @@ func TestMarshal(t *testing.T) {
 				t.Errorf("got  %s\nwant %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestMarshalSelf: a type that says itself how it is written is written so, not by its fields, which have no tag.
+func TestMarshalSelf(t *testing.T) {
+	type self struct {
+		At    time.Time  `mapstructure:"at"`
+		AtPtr *time.Time `mapstructure:"at-ptr"`
+		Addr  netip.Addr `mapstructure:"addr"`
+		Bytes []byte     `mapstructure:"bytes"`
+	}
+
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	for _, tc := range []struct {
+		in   self
+		want string
+	}{
+		{self{}, `{}`},
+		{
+			self{At: at, AtPtr: &at, Addr: netip.MustParseAddr("1.2.3.4"), Bytes: []byte("hi")},
+			`{"at":"2026-01-02T03:04:05Z","at-ptr":"2026-01-02T03:04:05Z","addr":"1.2.3.4","bytes":"aGk="}`,
+		},
+	} {
+		b, err := tagjson.NewMarshaler("mapstructure").Marshal(tc.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if string(b) != tc.want {
+			t.Errorf("got  %s\nwant %s", b, tc.want)
+		}
+	}
+}
+
+// TestMarshalPointer: a pointer tells a zero value that was set from one that was not.
+func TestMarshalPointer(t *testing.T) {
+	type pointers struct {
+		Set   *bool `mapstructure:"set"`
+		Unset *bool `mapstructure:"unset"`
+	}
+
+	b, err := tagjson.NewMarshaler("mapstructure").Marshal(pointers{Set: new(bool)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := string(b), `{"set":false}`; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// TestMarshalTagOptions: options are read wherever they are, a map is inlined as a struct is, and a tag of options alone
+// leaves a field its own name.
+func TestMarshalTagOptions(t *testing.T) {
+	type options struct {
+		Base `mapstructure:",omitempty,squash"`
+
+		Name string         `mapstructure:",omitempty"`
+		In   map[string]int `mapstructure:",inline"`
+		Rest map[string]any `mapstructure:",remain"`
+	}
+
+	m := tagjson.NewMarshaler("mapstructure")
+
+	b, err := m.Marshal(options{ID: "b", Name: "n", In: map[string]int{"i": 1}, Rest: map[string]any{"r": inner{N: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := string(b), `{"id":"b","Name":"n","i":1,"r":{"n":2}}`; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+
+	type scalar struct {
+		N int `mapstructure:",squash"`
+	}
+
+	if b, err := m.Marshal(scalar{N: 1}); err == nil {
+		t.Errorf("inlining a number: got %s, want an error", b)
 	}
 }
 

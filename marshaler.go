@@ -15,20 +15,29 @@
 //
 // The mapping follows mapstructure's rules, in reverse:
 //
-//   - A field tagged "-", or carrying no tag at all, is something decoding
-//     would not have populated from a decoded map either, and is omitted.
-//   - A field tagged ",squash" is an embedded struct whose own fields are
-//     inlined into the enclosing object, rather than nested under a key of
-//     their own — mapstructure's flattening, run the other direction.
+//   - A field tagged "-", or carrying no tag at all, is omitted. This is where
+//     it differs: mapstructure reads a field without a tag from a key of the
+//     field's own name, unless told to ignore it.
+//   - A field tagged ",squash", ",inline" or ",embed" is an embedded struct or
+//     a map whose own members are inlined into the enclosing object, rather
+//     than nested under a key of their own — mapstructure's flattening, run the
+//     other direction. So is one tagged ",remain", which holds the keys no
+//     other field took.
 //   - Every other tag names the field's key verbatim: "tab-len", not
-//     "TabLen".
+//     "TabLen". One of options alone, such as ",omitempty", leaves it the
+//     field's own name.
 //   - A field left at its zero value — an empty string, an unset bool, a nil
 //     or empty slice or map, a struct whose own fields are all likewise empty
-//     — is omitted. There is no way, from the tag alone, to know whether a
+//     — is omitted, and so is a map entry with such a value. There is no way,
+//     from the tag alone, to know whether a
 //     particular zero value is the type's actual default; a caller that
 //     needs to distinguish "unset" from "explicitly set to the zero value"
 //     for a specific field — because decoding treats them differently —
-//     needs a hand-written marshaler for that one type instead.
+//     needs a pointer, which is omitted only where it is nil, or a
+//     hand-written marshaler for that one type instead.
+//   - A type that says itself how it is written, by a MarshalJSON, MarshalJSONTo
+//     or MarshalText method, as [time.Time] does, is written that way, and
+//     bytes as base64.
 //   - Map keys are not looked up in any tag — a map is by definition a set of
 //     caller-chosen names, not fixed fields — and are written as-is, sorted,
 //     since a Go map does not otherwise have a stable order.
@@ -101,7 +110,6 @@ func (m Marshaler) MarshalWrite(w io.Writer, v any, opts ...json.Options) error 
 	// boxing a value this large at depth, not anything wrong with the value
 	// itself. Taking its address first forces an unambiguous heap allocation
 	// before reflection ever sees it, and the crash has not reproduced since.
-	// See TestMarshalYAML.
 	rv := reflect.ValueOf(&v).Elem().Elem()
 
 	if err := m.encodeValue(enc, rv, opts...); err != nil {

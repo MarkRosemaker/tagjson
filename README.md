@@ -3,7 +3,11 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/MarkRosemaker/tagjson.svg)](https://pkg.go.dev/github.com/MarkRosemaker/tagjson) ![Code Coverage](https://img.shields.io/badge/coverage-93%25-brightgreen) [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-Marshal a struct-tagged Go value to JSON (e.g. [mapstructure](https://github.com/go-viper/mapstructure)-tagged) — reading the tags themselves, not a parallel set of `json` tags.
+`tagjson` writes a Go value as JSON by whatever struct tags it already has, such as those of
+[mapstructure](https://github.com/go-viper/mapstructure), `yaml` or `toml`.
+
+It is for writing a value whose type belongs to somebody else, above all the configuration of another tool: its fields
+say how they are read, but not how they are written as JSON, and you cannot add `json` tags to them.
 
 ```go
 type Settings struct {
@@ -72,7 +76,7 @@ every consumer paying for it:
 ```go
 import (
 	"encoding/json/jsontext"
-	"fmt"
+	"log"
 	"os"
 
 	"github.com/MarkRosemaker/json2yaml"
@@ -85,12 +89,20 @@ type Settings struct {
 	Fast   bool `yaml:"fast"`
 }
 
-func Example_foo() {
-	m := tagjson.NewMarshaler("yaml")
+func main() {
+	b, err := tagjson.NewMarshaler("yaml").Marshal(Settings{TabLen: 4, Fast: false})
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	b, _ := m.Marshal(Settings{TabLen: 4, Fast: false})
-	node, _ := json2yaml.Convert(jsontext.Value(b))
-	_ = yaml.NewEncoder(os.Stdout).Encode(node)
+	node, err := json2yaml.Convert(jsontext.Value(b))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := yaml.NewEncoder(os.Stdout).Encode(node); err != nil {
+		log.Fatal(err)
+	}
 	// Output: tab-len: 4
 }
 ```
@@ -99,16 +111,23 @@ func Example_foo() {
 
 The mapping follows `mapstructure`'s own rules, in reverse:
 
-- A field tagged `"-"`, or carrying no `mapstructure` tag at all, is
-  something `mapstructure` would not have populated from a decoded map
-  either, and is omitted.
-- A field tagged `",squash"` is an embedded struct whose own fields are
-  inlined into the enclosing object, rather than nested under a key of their
-  own — `mapstructure`'s flattening, run the other direction.
-- Every other tag names the field's key verbatim.
+- A field tagged `"-"`, or carrying no `mapstructure` tag at all, is omitted.
+  This is where it differs: `mapstructure` reads a field without a tag from a
+  key of the field's own name, unless its `IgnoreUntaggedFields` is set.
+- A field tagged `",squash"`, `",inline"` or `",embed"` is an embedded struct
+  or a map whose own members are inlined into the enclosing object, rather than
+  nested under a key of their own — `mapstructure`'s flattening, run the other
+  direction. So is one tagged `",remain"`, which holds the keys no other field
+  took.
+- Every other tag names the field's key verbatim. One of options alone, such as
+  `",omitempty"`, leaves it the field's own name.
 - A field left at its zero value — an empty string, an unset bool, a nil or
   empty slice or map, a struct whose own fields are all likewise empty — is
-  omitted.
+  omitted, and so is a map entry with such a value. A pointer to anything but a
+  struct is omitted only where it is nil, so a `*bool` can say `false`.
+- A type that says itself how it is written, by a `MarshalJSON`,
+  `MarshalJSONTo` or `MarshalText` method, as `time.Time` does, is written that
+  way, and bytes as base64.
 - Map keys are written as-is, sorted, since they're caller-chosen names
   (not fixed fields) and a Go map has no order of its own.
 - `time.Duration` is written as its `String()` form (`"1h30m"`), not as a
@@ -119,16 +138,16 @@ The mapping follows `mapstructure`'s own rules, in reverse:
 There is no way, from the `mapstructure` tag alone, to know whether a
 particular type's zero value happens to *be* its meaningful default. A type
 where that distinction matters — some field defaults to `true`, say, so an
-explicit `false` must never be confused with "unset" — needs a hand-written
-marshaler for that one type instead of this package's generic, reflection-driven
-one. See [`lintconfig`](../lintconfig) for exactly that: the same problem,
-solved by hand for golangci-lint's config type, field by field, with the
-build breaking instead of drifting silently when golangci-lint's own types
-change shape.
+explicit `false` must never be confused with "unset" — and that has no pointer
+to tell the two apart needs a hand-written marshaler for that one type instead
+of this package's generic, reflection-driven one, field by field, best so that
+the build breaks where the type changes shape, instead of drifting silently.
+golangci-lint's configuration is such a type.
 
 ## Additional Information
 
 - [**Go Reference**](https://pkg.go.dev/github.com/MarkRosemaker/tagjson): API documentation.
+- [**Roadmap**](docs/roadmap.md): what is planned and not yet done.
 
 ## Contributing
 
