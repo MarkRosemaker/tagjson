@@ -1,7 +1,7 @@
 {
 	"description": "Write a Go value as JSON by the struct tags it already has, such as those of mapstructure or yaml, where its type belongs to somebody else and has no json tags.",
 	"coverage": 94,
-	"devtoolVersion": "v0.0.0-20261224221952-8eef931b102f",
+	"devtoolVersion": "v0.0.0-20261225195334-8162d6163ceb",
 	"reviewed": "2026-12-24T20:02:18Z",
 	"kind": "library",
 	"tools": {
